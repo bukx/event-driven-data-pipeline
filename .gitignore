@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+venv_check/
+venv_final/
+venv_test/
+
+# Terraform
+.terraform/
+.terraform.lock.hcl
+
+# OS
+.DS_Store
