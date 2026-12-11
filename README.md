@@ -1,5 +1,7 @@
 # Event-Driven Data Pipeline
 
+[![Validate](https://github.com/bukx/event-driven-data-pipeline/actions/workflows/validate.yml/badge.svg?branch=main&event=push)](https://github.com/bukx/event-driven-data-pipeline/actions/workflows/validate.yml?query=branch%3Amain+event%3Apush)
+
 The consumer commits Kafka offsets after PostgreSQL commits each batch.
 Replayed events with the same event ID are deduplicated in PostgreSQL.
 An invalid payload stops processing so its offset remains available for recovery.
