@@ -1,5 +1,9 @@
 # Event-Driven Data Pipeline
 
+The consumer commits Kafka offsets after PostgreSQL commits each batch.
+Replayed events with the same event ID are deduplicated in PostgreSQL.
+An invalid payload stops processing so its offset remains available for recovery.
+
 Real-time data platform built around Kafka, AWS Lambda, Kubernetes consumers, Airflow, and Snowflake. The repo models an event-driven architecture where streaming ingestion, near-real-time processing, and scheduled analytics workflows all coexist in the same system.
 
 ![Architecture Diagram](docs/architecture.png)

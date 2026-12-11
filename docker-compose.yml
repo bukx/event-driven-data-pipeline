@@ -15,26 +15,39 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--list", "--bootstrap-server", "kafka:29092"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   postgres:
     image: postgres:15
     ports: ["5432:5432"]
     environment: { POSTGRES_DB: events, POSTGRES_USER: user, POSTGRES_PASSWORD: pass }
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "user", "-d", "events"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
 
   kafka-setup:
     image: confluentinc/cp-kafka:7.5.0
-    depends_on: [kafka]
+    depends_on:
+      kafka:
+        condition: service_healthy
     entrypoint: ["/bin/bash", "-c"]
     command: |
-      "echo 'Waiting for Kafka...' && sleep 10 &&
-       kafka-topics --create --if-not-exists --topic events --partitions 6 --replication-factor 1 --bootstrap-server kafka:29092 &&
+      "kafka-topics --create --if-not-exists --topic events --partitions 6 --replication-factor 1 --bootstrap-server kafka:29092 &&
        kafka-topics --create --if-not-exists --topic events-dlq --partitions 3 --replication-factor 1 --bootstrap-server kafka:29092 &&
        echo 'Topics created'"
 
   producer:
     build: { context: ., dockerfile: docker/Dockerfile.producer }
-    depends_on: [kafka-setup]
+    depends_on:
+      kafka-setup:
+        condition: service_completed_successfully
     environment:
       KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: events
@@ -42,7 +55,11 @@ services:
 
   consumer:
     build: { context: ., dockerfile: docker/Dockerfile.consumer }
-    depends_on: [kafka-setup, postgres]
+    depends_on:
+      kafka-setup:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     environment:
       KAFKA_BROKER: kafka:29092
       KAFKA_TOPIC: events
