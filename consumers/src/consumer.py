@@ -8,7 +8,7 @@ import time
 import logging
 import psycopg2
 from psycopg2.extras import execute_batch
-from confluent_kafka import Consumer, KafkaError
+from confluent_kafka import Consumer, KafkaError, TopicPartition
 from prometheus_client import Counter, Histogram, Gauge, start_http_server
 
 logging.basicConfig(
@@ -76,8 +76,6 @@ class PostgresWriter:
             event.get("region", "unknown"),
             json.dumps(event),
         ))
-        if len(self.buffer) >= self.batch_size:
-            self.flush()
 
     def flush(self):
         if not self.buffer:
@@ -90,12 +88,11 @@ class PostgresWriter:
             DB_WRITE_DURATION.observe(time.perf_counter() - start)
             BATCH_SIZE.observe(len(self.buffer))
             logger.info(f"Flushed {len(self.buffer)} events to PostgreSQL")
-        except Exception as e:
+        except Exception:
             self.conn.rollback()
             ERRORS.labels("db_write").inc()
-            logger.error(f"DB write failed: {e}")
-        finally:
-            self.buffer.clear()
+            raise
+        self.buffer.clear()
 
 
 def run_consumer():
@@ -109,40 +106,48 @@ def run_consumer():
         "group.id": group_id,
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
+        "enable.auto.offset.store": False,
     })
     consumer.subscribe([topic])
-    writer = PostgresWriter(db_dsn, batch_size=50)
+    pending = {}
+    writer = None
     logger.info(f"Consumer started: broker={broker} topic={topic} group={group_id}")
 
+    def flush_batch():
+        if not pending:
+            return
+        writer.flush()
+        offsets = consumer.commit(offsets=list(pending.values()), asynchronous=False)
+        if any(offset.error for offset in offsets):
+            raise RuntimeError(f"Kafka offset commit failed: {offsets}")
+        pending.clear()
+
     try:
+        writer = PostgresWriter(db_dsn, batch_size=50)
+        batch_deadline = time.monotonic() + 1
         while True:
             msg = consumer.poll(timeout=1.0)
-            if msg is None:
-                writer.flush()
-                continue
-            if msg.error():
-                if msg.error().code() == KafkaError._PARTITION_EOF:
-                    continue
-                ERRORS.labels("kafka").inc()
-                continue
-
-            start = time.perf_counter()
-            try:
-                event = json.loads(msg.value().decode("utf-8"))
-                EVENTS_CONSUMED.labels(topic, event.get("event_type", "unknown")).inc()
+            if msg is not None and not msg.error():
+                start = time.perf_counter()
+                event = json.loads(msg.value())
                 writer.add(event)
-                consumer.commit(asynchronous=False)
-            except json.JSONDecodeError:
-                ERRORS.labels("json_parse").inc()
-            except Exception as e:
-                ERRORS.labels("processing").inc()
-                logger.error(f"Error: {e}")
-            CONSUME_LATENCY.observe(time.perf_counter() - start)
+                EVENTS_CONSUMED.labels(topic, event.get("event_type", "unknown")).inc()
+                partition = (msg.topic(), msg.partition())
+                pending[partition] = TopicPartition(*partition, msg.offset() + 1)
+                CONSUME_LATENCY.observe(time.perf_counter() - start)
+            elif msg is not None and msg.error().code() != KafkaError._PARTITION_EOF:
+                ERRORS.labels("kafka").inc()
+
+            if len(writer.buffer) >= writer.batch_size or time.monotonic() >= batch_deadline:
+                flush_batch()
+                batch_deadline = time.monotonic() + 1
     except KeyboardInterrupt:
         logger.info("Shutting down")
+        flush_batch()
     finally:
-        writer.flush()
         consumer.close()
+        if writer is not None:
+            writer.conn.close()
 
 
 if __name__ == "__main__":
